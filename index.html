@@ -365,7 +365,8 @@ const SUPABASE_KEY='sb_publishable_iBdYAvNcpfafBeUm2sSMRA_lD67VIFV';
 const db=window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
 
 let user=null,space=null,members=[],pets=[],messages=[],notes=[],roomData={theme:'purple',decor:'🪴 ✨',photos:[]},memories=[],tasks=[],favorites=[];
-let currentGame='',gameIndex=0,locationWatch=null;
+let currentGame='',gameIndex=0,locationWatch=null,realtimeChannel=null;
+
 const $=id=>document.getElementById(id);
 const localKey=k=>'ours_'+(space?.id||'local')+'_'+k;
 const readLocal=k=>{try{return JSON.parse(localStorage.getItem(localKey(k))||'[]')}catch(e){return []}};
@@ -407,6 +408,73 @@ function enterApp(){
  loadAll();
 }
 
+/* REALTIME SYNC */
+async function startRealtime(){
+ if(!space?.id)return;
+
+ if(realtimeChannel){
+  await db.removeChannel(realtimeChannel);
+  realtimeChannel=null;
+ }
+
+ const sid=space.id;
+
+ realtimeChannel=db.channel('ours-live-'+sid)
+  .on('postgres_changes',{
+   event:'*',
+   schema:'public',
+   table:'ours_pets',
+   filter:'space_id=eq.'+sid
+  },()=>loadPets())
+
+  .on('postgres_changes',{
+   event:'*',
+   schema:'public',
+   table:'ours_rooms',
+   filter:'space_id=eq.'+sid
+  },()=>loadRoom())
+
+  .on('postgres_changes',{
+   event:'*',
+   schema:'public',
+   table:'ours_memories',
+   filter:'space_id=eq.'+sid
+  },()=>loadMemories())
+
+  .on('postgres_changes',{
+   event:'*',
+   schema:'public',
+   table:'ours_messages',
+   filter:'space_id=eq.'+sid
+  },()=>loadChat())
+
+  .on('postgres_changes',{
+   event:'*',
+   schema:'public',
+   table:'ours_notes',
+   filter:'space_id=eq.'+sid
+  },()=>loadNotes())
+
+  .on('postgres_changes',{
+   event:'*',
+   schema:'public',
+   table:'ours_locations',
+   filter:'space_id=eq.'+sid
+  },()=>loadLocation())
+
+  .subscribe(status=>{
+   if(status==='SUBSCRIBED'){
+    console.log('OURS live sync connected ♡');
+   }
+   if(status==='CHANNEL_ERROR'){
+    console.error('OURS live sync connection error');
+   }
+   if(status==='TIMED_OUT'){
+    console.warn('OURS live sync timed out');
+   }
+  });
+}
+
 async function signUp(){
  const email=$('email').value.trim(),password=$('password').value;
  if(!email||password.length<6)return msg('authMsg','Enter a valid email and password with at least 6 characters.');
@@ -429,7 +497,16 @@ async function signIn(){
  }
 }
 async function logout(){
- if(locationWatch!==null)navigator.geolocation.clearWatch(locationWatch);
+ if(locationWatch!==null){
+  navigator.geolocation.clearWatch(locationWatch);
+  locationWatch=null;
+ }
+
+ if(realtimeChannel){
+  await db.removeChannel(realtimeChannel);
+  realtimeChannel=null;
+ }
+
  await db.auth.signOut();
  user=null;space=null;members=[];
  switchAuth('auth');
@@ -664,10 +741,26 @@ async function loadAll(){
 
  const {data:m}=await db.from('ours_members').select('user_id').eq('space_id',space.id);
  members=m||[];
- await Promise.all([loadPets(),loadChat(),loadNotes(),loadRoom(),loadMemories(),loadTasks(),loadLocation()]);
- favorites=readLocal('favorites');renderFavorites();
- newDaily();renderLibrary();
+
+ await Promise.all([
+  loadPets(),
+  loadChat(),
+  loadNotes(),
+  loadRoom(),
+  loadMemories(),
+  loadTasks(),
+  loadLocation()
+ ]);
+
+ favorites=readLocal('favorites');
+ renderFavorites();
+ newDaily();
+ renderLibrary();
+
+ /* Start live updates after initial data has loaded */
+ await startRealtime();
 }
+
 async function loadPets(){
  const {data,error}=await db.from('ours_pets').select('*').eq('space_id',space.id);
  if(!error)pets=data||[];
@@ -841,7 +934,10 @@ async function shareLocation(){
  },e=>msg('myLocationStatus',e.message),{enableHighAccuracy:true,timeout:15000});
 }
 async function stopLocation(){
- if(locationWatch!==null)navigator.geolocation.clearWatch(locationWatch);
+ if(locationWatch!==null){
+  navigator.geolocation.clearWatch(locationWatch);
+  locationWatch=null;
+ }
  const {error}=await db.from('ours_locations').delete().eq('space_id',space.id).eq('user_id',user.id);
  msg('myLocationStatus',error?'Could not stop sharing: '+error.message:'You stopped sharing your location.');await loadLocation();
 }
